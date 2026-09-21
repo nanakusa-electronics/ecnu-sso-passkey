@@ -8,7 +8,6 @@ from ._serde import default_serialize, default_unserialize
 from ._utils import utc_now_isoformat
 from .errors import KeystoreError
 
-
 Serializer = Callable[[Dict[str, Any]], bytes]
 Unserializer = Callable[[bytes], Mapping[str, Any]]
 PathLike = Union[str, Path]
@@ -16,10 +15,9 @@ PathLike = Union[str, Path]
 
 @dataclass
 class PasskeyKeystore:
-    """A single ShanghaiTech IDS passkey and its related login metadata."""
+    """A single ECNU SSO passkey and its related login metadata."""
 
     username: str
-    anon_biometrics_id: str
     device_name: str
     base_url: str
     credential_id: str
@@ -32,10 +30,6 @@ class PasskeyKeystore:
 
     def __post_init__(self) -> None:
         self.username = _require_str(self.username, "username")
-        self.anon_biometrics_id = _require_str(
-            self.anon_biometrics_id,
-            "anon_biometrics_id",
-        )
         self.device_name = _require_str(self.device_name, "device_name")
         self.base_url = _require_str(self.base_url, "base_url").rstrip("/")
         self.credential_id = _require_str(self.credential_id, "credential_id")
@@ -56,7 +50,6 @@ class PasskeyKeystore:
         private_key_pem = "<redacted>" if redact_private_key else self.private_key_pem
         return {
             "username": self.username,
-            "anon_biometrics_id": self.anon_biometrics_id,
             "device_name": self.device_name,
             "base_url": self.base_url,
             "credential_id": self.credential_id,
@@ -74,17 +67,15 @@ class PasskeyKeystore:
             raise KeystoreError("Keystore data must be a mapping")
         return cls(
             username=_require_str(data.get("username"), "username"),
-            anon_biometrics_id=_require_str(
-                data.get("anon_biometrics_id"),
-                "anon_biometrics_id",
-            ),
             device_name=_require_str(data.get("device_name"), "device_name"),
             base_url=_require_str(data.get("base_url"), "base_url"),
             credential_id=_require_str(data.get("credential_id"), "credential_id"),
             rp_id=_require_str(data.get("rp_id"), "rp_id"),
             user_id=_require_str(data.get("user_id"), "user_id"),
             alg=_require_int(data.get("alg"), "alg"),
-            private_key_pem=_require_str(data.get("private_key_pem"), "private_key_pem"),
+            private_key_pem=_require_str(
+                data.get("private_key_pem"), "private_key_pem"
+            ),
             sign_count=_require_int(data.get("sign_count", 0), "sign_count"),
             created_at=_require_str(data.get("created_at"), "created_at"),
         )
@@ -116,13 +107,42 @@ class PasskeyKeystore:
             raise KeystoreError(f"Custom unserializer failed: {exc}") from exc
         return cls.from_dict(payload)
 
-    def dump(self, path: PathLike, serializer: Optional[Serializer] = None) -> None:
+    def dump_new(self, path: PathLike) -> None:
+        """Create a private keystore exclusively, without overwriting another key."""
+        import os
+
         target = Path(path)
+        payload = self.serialize()
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(self.serialize(serializer=serializer))
+            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
         except OSError as exc:
-            raise KeystoreError(f"Failed to write keystore file: {exc}") from exc
+            raise KeystoreError("Could not create keystore") from exc
+
+    def dump(self, path: PathLike, serializer: Optional[Serializer] = None) -> None:
+        import os
+        import tempfile
+
+        target = Path(path)
+        temporary = None
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            payload = self.serialize(serializer=serializer)
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+                temporary = Path(stream.name)
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, target)
+        except OSError as exc:
+            raise KeystoreError("Failed to write keystore file") from exc
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
     @classmethod
     def load(

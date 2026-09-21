@@ -6,8 +6,7 @@ from typing import Any, Mapping
 
 from .errors import KeystoreError
 
-
-_MAGIC = b"SHTUIDSPASSKEY\x01"
+_MAGIC = b"ECNUSSOPASSKEY\x01"
 
 
 def default_serialize(data: Mapping[str, Any]) -> bytes:

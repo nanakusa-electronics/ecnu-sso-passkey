@@ -6,26 +6,25 @@ import logging
 from pathlib import Path
 from typing import Iterable, Optional
 
-from .client import IDSClient
-from .config import IDSConfig
-from .errors import ShanghaiTechIDsPasskeyError
+from .client import SSOClient
+from .config import SSOConfig
+from .errors import ECNUPasskeyError
 from .keystore import PasskeyKeystore
 from .selenium_bind import SeleniumBinder, open_logged_in_browser
-
 
 LOGGER = logging.getLogger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="shanghaitech-ids-passkey",
-        description="上海科技大学 IDS 单 passkey 工具。",
+        prog="ecnu-sso-passkey",
+        description="华东师范大学 SSO 单 passkey 工具。",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     bind_parser = subparsers.add_parser("bind", help="通过 Selenium 绑定 passkey。")
     bind_parser.add_argument("--keystore", required=True, help="keystore 文件路径。")
-    bind_parser.add_argument("--device-name", help="自定义 IDS 设备名称。")
+    bind_parser.add_argument("--device-name", help="自定义 SSO 设备名称。")
     bind_parser.add_argument(
         "--browser",
         default="chrome",
@@ -41,10 +40,10 @@ def build_parser() -> argparse.ArgumentParser:
     bind_parser.add_argument(
         "--base-url",
         default=None,
-        help="覆盖默认 IDS 基础地址。",
+        help="覆盖默认 SSO 基础地址。",
     )
 
-    login_parser = subparsers.add_parser("login", help="尝试用 passkey 登录 IDS。")
+    login_parser = subparsers.add_parser("login", help="尝试用 passkey 登录 SSO。")
     login_parser.add_argument("--keystore", required=True, help="keystore 文件路径。")
     login_parser.add_argument(
         "--mode",
@@ -67,7 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     login_parser.add_argument(
         "--base-url",
         default=None,
-        help="覆盖默认 IDS 基础地址。",
+        help="覆盖默认 SSO 基础地址。",
     )
 
     inspect_parser = subparsers.add_parser(
@@ -97,21 +96,22 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
             return _command_login(args)
         if args.command == "inspect":
             return _command_inspect(args)
-    except ShanghaiTechIDsPasskeyError as exc:
+    except (ECNUPasskeyError, ValueError) as exc:
         LOGGER.error("%s", exc)
         return 1
     return 1
 
 
 def _command_bind(args: argparse.Namespace) -> int:
-    config = IDSConfig(base_url=args.base_url or IDSConfig().base_url, timeout=args.timeout)
+    config = SSOConfig(
+        base_url=args.base_url or SSOConfig().base_url, timeout=args.timeout
+    )
     binder = SeleniumBinder(
         config=config,
         browser=args.browser,
         timeout=args.timeout,
     )
-    keystore = binder.bind(device_name=args.device_name)
-    keystore.dump(args.keystore)
+    keystore = binder.bind(keystore_path=args.keystore, device_name=args.device_name)
     _print_text_summary(keystore)
     return 0
 
@@ -119,16 +119,16 @@ def _command_bind(args: argparse.Namespace) -> int:
 def _command_login(args: argparse.Namespace) -> int:
     keystore_path = Path(args.keystore)
     keystore = PasskeyKeystore.load(keystore_path)
-    config = IDSConfig(
+    config = SSOConfig(
         base_url=args.base_url or keystore.base_url,
         timeout=args.timeout,
     )
-    client = IDSClient(keystore, config=config)
+    client = SSOClient(keystore, config=config)
     initial_sign_count = keystore.sign_count
     driver = None
     try:
         client.login()
-        LOGGER.info("IDS 登录成功：%s", keystore.username)
+        LOGGER.info("SSO 登录成功：%s", keystore.username)
         if args.mode == "selenium":
             driver = open_logged_in_browser(
                 client.session,
@@ -148,7 +148,11 @@ def _command_login(args: argparse.Namespace) -> int:
 def _command_inspect(args: argparse.Namespace) -> int:
     keystore = PasskeyKeystore.load(args.keystore)
     if args.format == "json":
-        print(json.dumps(keystore.to_dict(redact_private_key=True), ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                keystore.to_dict(redact_private_key=True), ensure_ascii=False, indent=2
+            )
+        )
     else:
         _print_text_summary(keystore)
     return 0
@@ -158,7 +162,6 @@ def _print_text_summary(keystore: PasskeyKeystore) -> None:
     redacted = keystore.to_dict(redact_private_key=True)
     for key in (
         "username",
-        "anon_biometrics_id",
         "device_name",
         "base_url",
         "credential_id",

@@ -1,4 +1,4 @@
-"""Internal WebAuthn helpers used by ShanghaiTech IDS flows."""
+"""Internal WebAuthn helpers used by ECNU SSO flows."""
 
 import os
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
@@ -8,8 +8,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 
 from ._utils import b64url_encode, json_dumps_canonical, utc_now_isoformat
-from .errors import IDSRequestError
-
+from .errors import SSORequestError
 
 AAGUID_ZERO = b"\x00" * 16
 
@@ -28,7 +27,7 @@ def serialize_private_key_pem(private_key: Any) -> str:
             encryption_algorithm=serialization.NoEncryption(),
         )
     except Exception as exc:
-        raise IDSRequestError(f"Failed to serialize private key: {exc}") from exc
+        raise SSORequestError(f"Failed to serialize private key: {exc}") from exc
     return payload.decode("ascii")
 
 
@@ -38,13 +37,29 @@ def load_private_key_pem(pem_text: str) -> Any:
     try:
         return load_pem_private_key(pem_text.encode("ascii"), password=None)
     except Exception as exc:
-        raise IDSRequestError(f"Failed to load private key: {exc}") from exc
+        raise SSORequestError(f"Failed to load private key: {exc}") from exc
 
 
 def create_registration_response(
     creation_options: Mapping[str, Any],
     origin: str,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    selection = creation_options.get("authenticatorSelection") or {}
+    if selection.get("userVerification") == "required":
+        raise SSORequestError(
+            "Software passkeys cannot satisfy required user verification"
+        )
+    if (
+        selection.get("requireResidentKey")
+        or selection.get("residentKey") == "required"
+    ):
+        raise SSORequestError(
+            "This software authenticator does not support resident keys"
+        )
+    if creation_options.get("attestation") == "enterprise":
+        raise SSORequestError(
+            "Enterprise attestation requires a supported authenticator"
+        )
     rp = _expect_mapping(creation_options.get("rp"), "creation_options.rp")
     user = _expect_mapping(creation_options.get("user"), "creation_options.user")
     rp_id = _expect_string(rp.get("id"), "creation_options.rp.id")
@@ -54,13 +69,15 @@ def create_registration_response(
         "creation_options.challenge",
     )
     if not _rp_id_matches_origin(rp_id, origin):
-        raise IDSRequestError("origin does not match rpId for registration")
+        raise SSORequestError("origin does not match rpId for registration")
     pub_key_params = creation_options.get("pubKeyCredParams")
     if not isinstance(pub_key_params, list) or not pub_key_params:
-        raise IDSRequestError("creation_options.pubKeyCredParams is required")
+        raise SSORequestError("creation_options.pubKeyCredParams is required")
 
     alg = _pick_alg(pub_key_params)
-    excluded = _excluded_credential_ids(creation_options.get("excludeCredentials") or [])
+    excluded = _excluded_credential_ids(
+        creation_options.get("excludeCredentials") or []
+    )
     credential_id = _generate_credential_id(excluded)
     private_key = _generate_keypair(alg)
     cose_public_key = _cose_key_from_private_key(private_key, alg)
@@ -114,13 +131,17 @@ def create_authentication_response(
     sign_count: int,
     user_handle_b64: Optional[str],
 ) -> Tuple[Dict[str, Any], int]:
+    if request_options.get("userVerification") == "required":
+        raise SSORequestError(
+            "Software passkeys cannot satisfy required user verification"
+        )
     rp_id = _expect_string(request_options.get("rpId"), "request_options.rpId")
     challenge = _expect_string(
         request_options.get("challenge"),
         "request_options.challenge",
     )
     if not _rp_id_matches_origin(rp_id, origin):
-        raise IDSRequestError("origin does not match rpId for authentication")
+        raise SSORequestError("origin does not match rpId for authentication")
 
     allow_credentials = request_options.get("allowCredentials")
     if isinstance(allow_credentials, list) and allow_credentials:
@@ -130,9 +151,11 @@ def create_authentication_response(
             if isinstance(item, dict) and isinstance(item.get("id"), str)
         ]
         if credential_id_b64 not in allow_ids:
-            raise IDSRequestError("Stored credential is not in allowCredentials")
+            raise SSORequestError("Stored credential is not in allowCredentials")
 
     new_sign_count = int(sign_count) + 1
+    if not 0 < new_sign_count <= 0xFFFFFFFF:
+        raise SSORequestError("Signature counter is outside the WebAuthn range")
     auth_data = _build_authenticator_data_for_get(
         rp_id,
         sign_count=new_sign_count,
@@ -166,20 +189,20 @@ def create_authentication_response(
 
 def _expect_string(value: Any, field_name: str) -> str:
     if not isinstance(value, str) or not value:
-        raise IDSRequestError(f"{field_name} must be a non-empty string")
+        raise SSORequestError(f"{field_name} must be a non-empty string")
     return value
 
 
 def _expect_mapping(value: Any, field_name: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
-        raise IDSRequestError(f"{field_name} must be an object")
+        raise SSORequestError(f"{field_name} must be an object")
     return value
 
 
 def _parse_origin_host(origin: str) -> str:
     parsed = urlparse(origin)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise IDSRequestError(f"Invalid origin: {origin}")
+        raise SSORequestError(f"Invalid origin: {origin}")
     return parsed.hostname or ""
 
 
@@ -218,7 +241,7 @@ def _generate_credential_id(excluded_ids: Iterable[str]) -> bytes:
         candidate_b64 = b64url_encode(candidate)
         if candidate_b64 not in excluded:
             return candidate
-    raise IDSRequestError("Failed to generate a credential ID")
+    raise SSORequestError("Failed to generate a credential ID")
 
 
 def _generate_keypair(alg: int) -> Any:
@@ -228,14 +251,14 @@ def _generate_keypair(alg: int) -> Any:
         return ed25519.Ed25519PrivateKey.generate()
     if alg == -257:
         return rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    raise IDSRequestError(f"Unsupported COSE alg: {alg}")
+    raise SSORequestError(f"Unsupported COSE alg: {alg}")
 
 
 def _cose_key_from_private_key(private_key: Any, alg: int) -> Dict[int, Any]:
     public_key = private_key.public_key()
     if alg == -7:
         if not isinstance(public_key, ec.EllipticCurvePublicKey):
-            raise IDSRequestError("Unexpected public key type for ES256")
+            raise SSORequestError("Unexpected public key type for ES256")
         public_numbers = public_key.public_numbers()
         return {
             1: 2,
@@ -256,7 +279,7 @@ def _cose_key_from_private_key(private_key: Any, alg: int) -> Dict[int, Any]:
         }
     if alg == -257:
         if not isinstance(public_key, rsa.RSAPublicKey):
-            raise IDSRequestError("Unexpected public key type for RS256")
+            raise SSORequestError("Unexpected public key type for RS256")
         public_numbers = public_key.public_numbers()
         return {
             1: 3,
@@ -264,7 +287,7 @@ def _cose_key_from_private_key(private_key: Any, alg: int) -> Dict[int, Any]:
             -1: _int_to_bytes(public_numbers.n),
             -2: _int_to_bytes(public_numbers.e),
         }
-    raise IDSRequestError(f"Unsupported COSE alg: {alg}")
+    raise SSORequestError(f"Unsupported COSE alg: {alg}")
 
 
 def _pick_alg(pub_key_cred_params: List[Dict[str, Any]]) -> int:
@@ -277,7 +300,7 @@ def _pick_alg(pub_key_cred_params: List[Dict[str, Any]]) -> int:
     for alg in (-7, -8, -257):
         if alg in offered:
             return alg
-    raise IDSRequestError("No supported COSE algorithm was offered")
+    raise SSORequestError("No supported COSE algorithm was offered")
 
 
 def _build_authenticator_data_for_create(
@@ -306,7 +329,9 @@ def _build_authenticator_data_for_get(
     flags = 0x01
     if user_verification:
         flags |= 0x04
-    return _sha256(rp_id.encode("utf-8")) + bytes([flags]) + sign_count.to_bytes(4, "big")
+    return (
+        _sha256(rp_id.encode("utf-8")) + bytes([flags]) + sign_count.to_bytes(4, "big")
+    )
 
 
 def _sign_assertion(private_key: Any, alg: int, payload: bytes) -> bytes:
@@ -318,8 +343,8 @@ def _sign_assertion(private_key: Any, alg: int, payload: bytes) -> bytes:
         if alg == -257:
             return private_key.sign(payload, padding.PKCS1v15(), hashes.SHA256())
     except Exception as exc:
-        raise IDSRequestError(f"Failed to sign WebAuthn assertion: {exc}") from exc
-    raise IDSRequestError(f"Unsupported COSE alg: {alg}")
+        raise SSORequestError(f"Failed to sign WebAuthn assertion: {exc}") from exc
+    raise SSORequestError(f"Unsupported COSE alg: {alg}")
 
 
 def _int_to_bytes(value: int) -> bytes:

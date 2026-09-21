@@ -1,21 +1,21 @@
-from shanghaitech_ids_passkey import (
-    IDSClient,
-    IDSConfig,
-    IDSRequestError,
+from ecnu_sso_passkey import (
+    ECNUPasskeyError,
     KeystoreError,
     PasskeyKeystore,
     SeleniumBinder,
     SeleniumBindingError,
-    ShanghaiTechIDsPasskeyError,
+    SSOClient,
+    SSOConfig,
+    SSORequestError,
 )
 
 
 def test_public_imports() -> None:
-    assert IDSClient is not None
-    assert IDSConfig is not None
-    assert IDSRequestError is not None
+    assert SSOClient is not None
+    assert SSOConfig is not None
+    assert SSORequestError is not None
     assert KeystoreError is not None
     assert PasskeyKeystore is not None
     assert SeleniumBinder is not None
     assert SeleniumBindingError is not None
-    assert ShanghaiTechIDsPasskeyError is not None
+    assert ECNUPasskeyError is not None

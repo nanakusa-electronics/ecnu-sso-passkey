@@ -1,6 +1,9 @@
 import json
+import os
 
-from shanghaitech_ids_passkey import PasskeyKeystore
+import pytest
+
+from ecnu_sso_passkey import KeystoreError, PasskeyKeystore
 
 from .helpers import make_sample_keystore
 
@@ -39,3 +42,30 @@ def test_redacted_dict_hides_private_key() -> None:
 
     assert redacted["private_key_pem"] == "<redacted>"
     assert redacted["credential_id"] == keystore.credential_id
+
+
+def test_atomic_update_preserves_key_when_replace_fails(monkeypatch, tmp_path):
+    target = tmp_path / "key.keystore"
+    keystore = make_sample_keystore()
+    keystore.dump(target)
+    original = target.read_bytes()
+    keystore.sign_count += 1
+
+    def fail(*args):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(KeystoreError):
+        keystore.dump(target)
+    assert target.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_exclusive_save_cannot_replace_key(tmp_path):
+    target = tmp_path / "key.keystore"
+    keystore = make_sample_keystore()
+    keystore.dump_new(target)
+    original = target.read_bytes()
+    with pytest.raises(KeystoreError):
+        make_sample_keystore().dump_new(target)
+    assert target.read_bytes() == original

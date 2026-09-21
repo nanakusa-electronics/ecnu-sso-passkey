@@ -1,168 +1,178 @@
+import json
+
+import pytest
 import requests
 
-from shanghaitech_ids_passkey import IDSConfig, SeleniumBinder
-from shanghaitech_ids_passkey import selenium_bind as selenium_bind_module
+from ecnu_sso_passkey import PasskeyKeystore, SeleniumBinder, SSOConfig, SSORequestError
+from ecnu_sso_passkey import selenium_bind as module
 
 from .helpers import sample_creation_options
 
 
 class FakeResponse:
-    def __init__(self, json_data):
-        self.status_code = 200
-        self._json_data = json_data
+    status_code = 200
 
-    def raise_for_status(self):
-        return None
+    def __init__(self, data):
+        self.data = data
 
     def json(self):
-        return self._json_data
+        return self.data
 
 
-class FakeHTTPSession:
-    def __init__(self):
+class FakeSession:
+    def __init__(self, target, trusted=True):
         self.headers = {}
         self.cookies = requests.cookies.RequestsCookieJar()
+        self.target = target
+        self.trusted = trusted
         self.calls = []
 
     def request(self, method, url, **kwargs):
         self.calls.append((method, url, kwargs))
-        if "isUserRecheckNecessary" in url:
-            return FakeResponse({"code": "0"})
-        if "startRegister" in url:
+        if url.endswith("/register"):
             return FakeResponse(
                 {
-                    "datas": {
-                        "request": {
-                            "requestId": "req-1",
-                            "username": "2025114514",
-                            "publicKeyCredentialCreationOptions": sample_creation_options(),
-                        },
+                    "success": True,
+                    "request": {
+                        "requestId": "r1",
+                        "publicKeyCredentialCreationOptions": sample_creation_options(),
                     },
-                },
+                    "actions": {"finish": "/webauthn/register/finish"},
+                }
             )
-        if "finishRegister" in url:
-            return FakeResponse({"code": "0"})
-        raise AssertionError("Unexpected HTTP call: {0} {1}".format(method, url))
+        # The private key must already be on disk when registration is submitted.
+        saved = PasskeyKeystore.load(self.target)
+        assert saved.credential_id == json.loads(kwargs["data"])["credential"]["id"]
+        return FakeResponse(
+            {
+                "success": self.trusted,
+                "registration": {},
+                "attestationTrusted": self.trusted,
+            }
+            if not self.trusted
+            else {
+                "success": True,
+                "registration": {"credential": "ok"},
+                "attestationTrusted": True,
+            }
+        )
 
-
-class FakeElement:
-    def __init__(self):
-        self.clicked = False
-
-    def click(self):
-        self.clicked = True
+    def close(self):
+        pass
 
 
 class FakeDriver:
-    def __init__(self):
-        self.cookies = [{"name": "CASTGC", "value": "cookie-value"}]
-        self.urls = []
-        self.closed = False
-        self.account_tab = FakeElement()
-        self.bind_button = FakeElement()
+    current_url = "https://sso.ecnu.edu.cn/account"
+    page_source = (
+        '<span id="ps-username">2025114514</span>'
+        '<span id="ps-displayname">Test User</span>'
+    )
+    closed = False
 
     def get(self, url):
-        self.urls.append(url)
+        self.current_url = url
 
     def get_cookies(self):
-        return list(self.cookies)
+        return [
+            {
+                "name": "CASTGC",
+                "value": "test",
+                "domain": "sso.ecnu.edu.cn",
+                "path": "/",
+            }
+        ]
 
     def quit(self):
         self.closed = True
 
-    def lookup(self, locator):
-        value = locator[1]
-        if value == selenium_bind_module._SIDEBAR_ACCOUNT_SECURITY_XPATH:
-            return self.account_tab
-        if value == ".biometrics-switch .ivu-switch":
-            return self.bind_button
-        if value == selenium_bind_module._BIND_BUTTON_XPATH:
-            return self.bind_button
-        return object()
-
 
 class FakeWait:
-    def __init__(self, driver, timeout, poll_frequency=0.2, ignored_exceptions=None):
+    def __init__(self, driver, timeout):
         self.driver = driver
 
     def until(self, condition):
-        return condition(self.driver)
+        result = condition(self.driver)
+        assert result
+        return result
 
 
-class FakeExpectedConditions:
-    @staticmethod
-    def visibility_of_element_located(locator):
-        return lambda driver: driver.lookup(locator)
-
-    @staticmethod
-    def presence_of_element_located(locator):
-        return lambda driver: driver.lookup(locator)
-
-
-class FakeBy:
-    XPATH = "xpath"
-    CSS_SELECTOR = "css selector"
-    TAG_NAME = "tag_name"
-
-
-def test_selenium_binder_returns_single_keystore(monkeypatch) -> None:
-    fake_driver = FakeDriver()
-    fake_session = FakeHTTPSession()
-
-    monkeypatch.setattr(selenium_bind_module, "_load_selenium", lambda: {
-        "NoSuchElementException": Exception,
-        "ElementNotInteractableException": Exception,
-        "WebDriverWait": FakeWait,
-        "EC": FakeExpectedConditions,
-        "By": FakeBy,
-    })
-    monkeypatch.setattr(selenium_bind_module.requests, "Session", lambda: fake_session)
-
-    binder = SeleniumBinder(
-        config=IDSConfig(),
-        driver_factory=lambda: fake_driver,
-        timeout=1,
-    )
-    keystore = binder.bind(device_name="TEST-BIND")
-
-    assert keystore.username == "2025114514"
-    assert keystore.device_name == "TEST-BIND"
-    assert keystore.rp_id == "ids.shanghaitech.edu.cn"
-    assert fake_driver.account_tab.clicked is True
-    assert fake_driver.bind_button.clicked is True
-    assert fake_driver.closed is True
+@pytest.mark.parametrize("trusted", [True, False])
+def test_registration_saves_key_before_submission(monkeypatch, tmp_path, trusted):
+    target = tmp_path / "test.keystore"
+    driver = FakeDriver()
+    session = FakeSession(target, trusted)
+    monkeypatch.setattr(module, "_load_selenium", lambda: {"WebDriverWait": FakeWait})
+    monkeypatch.setattr(module.requests, "Session", lambda: session)
+    binder = SeleniumBinder(config=SSOConfig(), driver_factory=lambda: driver)
+    if trusted:
+        result = binder.bind(target, device_name="TEST")
+        assert result.device_name == "TEST"
+    else:
+        with pytest.raises(SSORequestError):
+            binder.bind(target, device_name="TEST")
+    assert target.exists()
+    assert driver.closed
+    assert session.cookies.get("CASTGC", domain="sso.ecnu.edu.cn", path="/") == "test"
+    assert session.calls[0][2]["data"]["requireResidentKey"] == "false"
 
 
-def test_create_driver_ignores_stale_driver_in_path(monkeypatch, tmp_path) -> None:
-    stale_driver_dir = tmp_path / "stale-driver"
-    safe_dir = tmp_path / "safe-bin"
-    stale_driver_dir.mkdir()
-    safe_dir.mkdir()
-    (stale_driver_dir / "chromedriver").write_text("", encoding="utf-8")
+def test_binding_never_overwrites_existing_keystore(tmp_path):
+    target = tmp_path / "existing.keystore"
+    target.write_bytes(b"existing")
+    with pytest.raises(module.SeleniumBindingError, match="already exists"):
+        SeleniumBinder().bind(target)
+    assert target.read_bytes() == b"existing"
 
-    observed_path = {}
+
+def test_create_driver_ignores_stale_driver_in_path(monkeypatch, tmp_path):
+    stale = tmp_path / "stale"
+    safe = tmp_path / "safe"
+    stale.mkdir()
+    safe.mkdir()
+    (stale / "chromedriver").touch()
+    observed = {}
 
     class FakeWebDriver:
         @staticmethod
         def Chrome():
-            observed_path["value"] = selenium_bind_module.os.environ.get("PATH", "")
+            observed["path"] = module.os.environ["PATH"]
             return object()
 
-    monkeypatch.setattr(
-        selenium_bind_module.os,
-        "environ",
-        {
-            "PATH": selenium_bind_module.os.pathsep.join(
-                [str(stale_driver_dir), str(safe_dir)],
-            ),
-        },
+    monkeypatch.setenv("PATH", module.os.pathsep.join([str(stale), str(safe)]))
+    module._create_driver({"webdriver": FakeWebDriver}, "chrome")
+    assert observed["path"] == str(safe)
+
+
+@pytest.mark.parametrize("suffix", ["?service=test", "/#manage"])
+def test_account_url_accepts_query_and_fragment(suffix):
+    driver = FakeDriver()
+    driver.current_url = "https://sso.ecnu.edu.cn/account" + suffix
+    assert (
+        module._wait_for_account(driver, SSOConfig(), FakeWait(driver, 1))
+        == "2025114514"
     )
 
-    driver = selenium_bind_module._create_driver(
-        {"webdriver": FakeWebDriver},
-        "chrome",
-    )
 
-    assert driver is not None
-    assert str(stale_driver_dir) not in observed_path["value"]
-    assert str(safe_dir) in observed_path["value"]
+def test_personal_center_returns_to_account_once():
+    driver = FakeDriver()
+    driver.current_url = "https://sso-self.ecnu.edu.cn/cas-success/safe-center/index"
+
+    class LandingWait:
+        def until(self, condition):
+            assert condition(driver) is False
+            assert driver.current_url == "https://sso.ecnu.edu.cn/account"
+            return condition(driver)
+
+    assert module._wait_for_account(driver, SSOConfig(), LandingWait()) == "2025114514"
+
+
+def test_account_marker_on_unrelated_origin_is_not_accepted():
+    driver = FakeDriver()
+    driver.current_url = "https://other.example/account"
+
+    class UnrelatedWait:
+        def until(self, condition):
+            assert condition(driver) is False
+            return False
+
+    assert module._wait_for_account(driver, SSOConfig(), UnrelatedWait()) is False

@@ -2,15 +2,15 @@
 
 from typing import Any, Dict
 
-from shanghaitech_ids_passkey import PasskeyKeystore
-from shanghaitech_ids_passkey.config import DEFAULT_BASE_URL
-from shanghaitech_ids_passkey._webauthn import create_registration_response
+from ecnu_sso_passkey import PasskeyKeystore
+from ecnu_sso_passkey._webauthn import create_registration_response
+from ecnu_sso_passkey.config import DEFAULT_BASE_URL
 
 
 def sample_creation_options() -> Dict[str, Any]:
     return {
         "challenge": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        "rp": {"id": "ids.shanghaitech.edu.cn", "name": "ShanghaiTech IDS"},
+        "rp": {"id": "sso.ecnu.edu.cn", "name": "ECNU SSO"},
         "user": {
             "id": "VDRkb2tvcm9Lb2pp",
             "name": "2025114514",
@@ -27,7 +27,7 @@ def sample_creation_options() -> Dict[str, Any]:
 def sample_request_options(credential_id: str) -> Dict[str, Any]:
     return {
         "challenge": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-        "rpId": "ids.shanghaitech.edu.cn",
+        "rpId": "sso.ecnu.edu.cn",
         "allowCredentials": [{"type": "public-key", "id": credential_id}],
     }
 
@@ -39,7 +39,6 @@ def make_sample_keystore() -> PasskeyKeystore:
     )
     return PasskeyKeystore(
         username="2025114514",
-        anon_biometrics_id="0123456789abcdef0123456789abcdef",
         device_name="TEST-DEVICE",
         base_url=DEFAULT_BASE_URL,
         credential_id=metadata["credential_id"],

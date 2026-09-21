@@ -1,25 +1,25 @@
-"""Public package interface for ShanghaiTech IDS passkey support."""
+"""Public package interface for ECNU SSO passkey support."""
 
-from .client import IDSClient
-from .config import IDSConfig
+from .client import SSOClient
+from .config import SSOConfig
 from .errors import (
-    IDSRequestError,
+    ECNUPasskeyError,
     KeystoreError,
     SeleniumBindingError,
-    ShanghaiTechIDsPasskeyError,
+    SSORequestError,
 )
 from .keystore import PasskeyKeystore
 from .selenium_bind import SeleniumBinder
 
 __all__ = [
-    "IDSClient",
-    "IDSConfig",
-    "IDSRequestError",
+    "SSOClient",
+    "SSOConfig",
+    "SSORequestError",
     "KeystoreError",
     "PasskeyKeystore",
     "SeleniumBinder",
     "SeleniumBindingError",
-    "ShanghaiTechIDsPasskeyError",
+    "ECNUPasskeyError",
 ]
 
 __version__ = "0.1.0"

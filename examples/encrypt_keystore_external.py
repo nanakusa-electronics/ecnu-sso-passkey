@@ -5,7 +5,7 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet
 
-from shanghaitech_ids_passkey import PasskeyKeystore
+from ecnu_sso_passkey import PasskeyKeystore
 
 
 def main() -> None:

@@ -1,249 +1,108 @@
-# shanghaitech-ids-passkey
+# ecnu-sso-passkey
 
-> ⚠️ 本Python包并非官方实现，请谨慎使用，确保遵守相关政策和法律法规。
+华东师范大学统一身份认证的 Python 软件 Passkey 客户端，移植自
+[shanghaitech-ids-passkey](https://github.com/vvbbnn00/shanghaitech-ids-passkey)。
+保留原项目许可证与版权声明；不是学校官方客户端。
 
+登录站点：https://sso.ecnu.edu.cn
 
-使用 **Passkey (WebAuthn)** 代替用户名密码，实现对 [统一身份认证 (IDS)](https://ids.shanghaitech.edu.cn) 的**持久化免密登录
-**。
+密钥管理：https://sso.ecnu.edu.cn/account
 
-适用于需要长期、自动化登录 ShanghaiTech 各平台的脚本场景，无需每次输入密码或处理验证码。
+## 安装与使用
 
-## 特性
+需要 Python 3.9+。首次绑定需要 Chrome、Edge 或 Firefox。
 
-- 🔑 **Passkey 认证** — 基于 WebAuthn 标准，在本地生成密钥对并绑定到 IDS，后续登录使用私钥签名，无需密码
-- 💾 **Keystore 持久化** — 凭据以二进制格式存储于本地文件，支持自定义序列化 / 加密
-- 🖥️ **CLI 工具** — 提供 `bind`、`login`、`inspect` 子命令，开箱即用
-- 📦 **Python 库** — 提供 `IDSClient`、`PasskeyKeystore` 等 API，方便集成到你的脚本中
-- 🌐 **Selenium 集成** — 可选依赖，用于浏览器内绑定 Passkey 或注入登录态打开浏览器
-- 🔒 **无密码存储** — 不保存任何用户名密码，仅保存 Passkey 私钥
+~~~sh
+python -m pip install -e '.[selenium,dev]'
+ecnu-sso-passkey bind --keystore ecnu.keystore --device-name ECNU-SCRIPT
+ecnu-sso-passkey login --keystore ecnu.keystore
+ecnu-sso-passkey inspect --keystore ecnu.keystore
+~~~
 
-## 工作原理
+也可使用模块入口：
 
-```
-┌──────────┐  1. Selenium opens browser    ┌─────────┐
-│  Local   │ ──── User logs into IDS ────▶ │   IDS   │
-│ Machine  │  2. Auto-register Passkey     │ Service │
-│          │ ◀──── Return key pair ──────  │         │
-└──────────┘                               └─────────┘
-     │
-     │  Save keystore file (private key + metadata)
-     ▼
-┌──────────┐  3. Subsequent auto-login     ┌─────────┐
-│   Your   │ ──── Passkey signature ─────▶ │   IDS   │
-│  Script  │ ◀──── Return login cookies ─  │ Service │
-└──────────┘                               └─────────┘
-```
+~~~sh
+python -m ecnu_sso_passkey login --keystore ecnu.keystore
+~~~
 
-## 安装
+绑定命令打开独立浏览器，请在该窗口手动完成学校认证及可能的二次验证。
+其他浏览器或 Codex 内置浏览器的登录态不会自动传入此窗口。
+回到密钥管理页后，程序注册一个新软件凭据并保存私钥。
+已有系统 Passkey／安全密钥的私钥不能通过此工具导出。
 
-目前仅支持通过源码安装。
+keystore 含私钥，默认格式是压缩 JSON，**没有加密**。请妥善保存。
+绑定拒绝覆盖已有文件；私钥在提交注册前写入，所以失败后留下的文件不代表注册成功。
+保留该文件，检查学校密钥列表，并尝试登录确认，不要盲目重新绑定。
+更新采用原子替换；同一 keystore 仅供单个进程使用，避免签名计数器竞争。
 
-### 从源码安装
+## 支持范围与限制
 
-```bash
-git clone https://github.com/vvbbnn00/shanghaitech-ids-passkey.git
-cd shanghaitech-ids-passkey
-pip install -e '.[selenium,dev]'
-```
+- ECNU WebAuthn 注册、认证和 CAS 登录令牌提交。
+- 登录挑战采用站点的 RSA/PKCS1v15 + AES-128-ECB 封装。
+- 注册／认证完成地址读取 actions.finish，且必须与 SSO 同源。
+- 登录状态根据账户页中的账号匹配判断，不仅检查 HTTP 200。
+- 登录后可使用 requests.Session 访问应用正常的 CAS 入口。
+- 包名、命令名和文件格式已切换到 ECNU，不兼容原站点 keystore。
 
-## 快速开始
+软件认证器不提供硬件证明、交互式用户验证或可发现凭据。
+服务器要求 userVerification=required、residentKey=required 或企业证明时，程序明确停止。
+注册使用 none attestation；学校是否接受软件密钥，需实际绑定确认。
+前端请求 direct attestation 本身不能证明接受或拒绝。
 
-### 第一步：绑定 Passkey
+自动化测试覆盖协议、密码学签名、注册保存顺序、CLI 和序列化。
+尚未完成真实 ECNU 软件密钥注册与登录验证。
+若站点启用额外浏览器风控，本工具停止，不会模拟通过风控。
 
-首次使用需要通过浏览器完成 Passkey 绑定。该命令会打开浏览器，**你需要手动登录 IDS**，程序会自动完成后续的 Passkey 注册流程：
+## Python API
 
-```bash
-shanghaitech-ids-passkey bind --keystore my.keystore
-```
+~~~python
+from ecnu_sso_passkey import SSOClient, PasskeyKeystore
 
-绑定成功后，凭据信息将保存到 `my.keystore` 文件中。
+keystore = PasskeyKeystore.load("ecnu.keystore")
+client = SSOClient(keystore)
+try:
+    client.login()
+    # 使用 client.session，或应用实际的 CAS 登录入口：
+    # response = client.get_service("https://sso.ecnu.edu.cn/login?service=...")
+finally:
+    # 网络失败时也保存已使用的签名计数器。
+    keystore.dump("ecnu.keystore")
+~~~
 
-> ⚠️ **keystore 文件包含你的 Passkey 私钥，请妥善保管，不要泄露或上传到公开仓库。**
+首次注册：
 
-### 第二步：使用 Passkey 登录
+~~~python
+from ecnu_sso_passkey import SeleniumBinder
 
-```bash
-# 纯 HTTP 登录验证
-shanghaitech-ids-passkey login --keystore my.keystore
-
-# 登录后打开浏览器窗口（带登录态）
-shanghaitech-ids-passkey login --keystore my.keystore --mode selenium
-```
-
-### 查看 Keystore 信息
-
-```bash
-# 文本格式
-shanghaitech-ids-passkey inspect --keystore my.keystore
-
-# JSON 格式
-shanghaitech-ids-passkey inspect --keystore my.keystore --format json
-```
-
-## CLI 参考
-
-```
-shanghaitech-ids-passkey <command> [options]
-```
-
-| 子命令       | 说明                                    |
-|-----------|---------------------------------------|
-| `bind`    | 通过 Selenium 绑定 Passkey，生成 keystore 文件 |
-| `login`   | 使用已有 keystore 登录 IDS                  |
-| `inspect` | 查看 keystore 摘要信息（不暴露私钥）               |
-
-### `bind`
-
-| 参数              | 默认值      | 说明                                     |
-|-----------------|----------|----------------------------------------|
-| `--keystore`    | *(必填)*   | keystore 输出文件路径                        |
-| `--browser`     | `chrome` | 使用的浏览器 (`chrome` / `edge` / `firefox`) |
-| `--device-name` | 自动生成     | 注册到 IDS 的设备名称                          |
-| `--timeout`     | `600`    | Selenium 等待超时（秒）                       |
-| `--base-url`    | IDS 默认地址 | 覆盖 IDS 基础 URL                          |
-
-### `login`
-
-| 参数           | 默认值           | 说明                         |
-|--------------|---------------|----------------------------|
-| `--keystore` | *(必填)*        | keystore 文件路径              |
-| `--mode`     | `http`        | 登录模式 (`http` / `selenium`) |
-| `--browser`  | `chrome`      | Selenium 模式下使用的浏览器         |
-| `--timeout`  | `30`          | HTTP 请求超时（秒）               |
-| `--base-url` | keystore 中的地址 | 覆盖 IDS 基础 URL              |
-
-### `inspect`
-
-| 参数           | 默认值    | 说明                     |
-|--------------|--------|------------------------|
-| `--keystore` | *(必填)* | keystore 文件路径          |
-| `--format`   | `text` | 输出格式 (`text` / `json`) |
-
-也可以通过模块入口调用：
-
-```bash
-python -m shanghaitech_ids_passkey <command> [options]
-```
-
-## 作为库使用
-
-### 基本登录
-
-```python
-from shanghaitech_ids_passkey import IDSClient, PasskeyKeystore
-
-keystore = PasskeyKeystore.load("my.keystore")
-client = IDSClient(keystore)
-
-# 登录 IDS
-client.login()
-
-# 登录成功后可以使用 client.session 访问需要 IDS 认证的服务
-response = client.get_service("https://ids.shanghaitech.edu.cn/authserver/login?service=...")
-
-# 登录后记得保存 keystore（sign_count 会递增）
-keystore.dump("my.keystore")
-```
-
-### 智能登录（仅在未登录时触发）
-
-```python
-client.ensure_logged_in()  # 已登录则跳过，未登录自动执行 login()
-```
-
-### 自定义配置
-
-```python
-from shanghaitech_ids_passkey import IDSClient, IDSConfig, PasskeyKeystore
-
-keystore = PasskeyKeystore.load("my.keystore")
-config = IDSConfig(
-    base_url="https://ids.shanghaitech.edu.cn",  # IDS 地址
-    timeout=60.0,  # 请求超时
-    verify_tls=True,  # TLS 证书校验
+keystore = SeleniumBinder(browser="edge").bind(
+    keystore_path="ecnu.keystore",
+    device_name="ECNU-SCRIPT",
 )
-client = IDSClient(keystore, config=config)
-```
+~~~
 
-### 使用自定义 requests.Session
+SSOClient 提供 login、logout、is_logged_in、ensure_logged_in、get_service。
+SSOConfig 可设置请求超时，默认开启 TLS 校验。
+凭据不能通过修改 base_url 转移到其他站点。
 
-```python
-import requests
-from shanghaitech_ids_passkey import IDSClient, PasskeyKeystore
+get_service 返回应用响应，不保证业务系统已经完成自身的授权、选身份或二次验证。
+登录后的浏览器模式：
 
-session = requests.Session()
-session.headers.update({"Accept-Language": "zh-CN"})
+~~~sh
+ecnu-sso-passkey login --keystore ecnu.keystore --mode selenium --browser edge
+~~~
 
-keystore = PasskeyKeystore.load("my.keystore")
-client = IDSClient(keystore, session=session)
-client.login()
+自定义序列化和外部加密示例位于 examples 目录。
 
-# client.session 就是你传入的 session，登录后带有 IDS cookies
-```
+## 开发
 
-### 自定义 Keystore 序列化
+~~~sh
+python -m pytest tests/test_client.py tests/test_protocol.py tests/test_selenium_bind.py
+python -m pytest tests/test_keystore.py tests/test_cli.py tests/test_imports.py
+python -m ruff check src tests examples
+python -m build
+~~~
 
-默认使用二进制格式（zlib 压缩的 JSON）。你可以自定义序列化方式：
+注册与登录分别参照 ECNU 页面使用的脚本：
 
-```python
-import json
-from shanghaitech_ids_passkey import PasskeyKeystore
-
-
-# 使用明文 JSON 存储
-def json_serializer(payload: dict) -> bytes:
-    return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
-
-
-def json_deserializer(blob: bytes) -> dict:
-    return json.loads(blob.decode("utf-8"))
-
-
-keystore = PasskeyKeystore.load("my.keystore")
-keystore.dump("my.json", serializer=json_serializer)
-
-restored = PasskeyKeystore.load("my.json", unserializer=json_deserializer)
-```
-
-### 外部加密 Keystore
-
-```python
-from cryptography.fernet import Fernet
-from shanghaitech_ids_passkey import PasskeyKeystore
-
-key = Fernet.generate_key()
-fernet = Fernet(key)
-
-keystore = PasskeyKeystore.load("my.keystore")
-ciphertext = fernet.encrypt(keystore.serialize())
-
-# 保存加密数据 & 解密恢复
-restored = PasskeyKeystore.unserialize(fernet.decrypt(ciphertext))
-```
-
-## API 概览
-
-| 类 / 函数                        | 说明                                         |
-|-------------------------------|--------------------------------------------|
-| `IDSClient`                   | 基于 `requests` 的 IDS 登录客户端                  |
-| `PasskeyKeystore`             | Passkey 凭据的数据模型，支持 load / dump / serialize |
-| `IDSConfig`                   | IDS 请求的配置项（base_url、timeout 等）             |
-| `SeleniumBinder`              | 通过 Selenium 在浏览器中完成 Passkey 绑定             |
-| `ShanghaiTechIDsPasskeyError` | 包的基础异常类                                    |
-| `IDSRequestError`             | IDS 请求 / 协议相关的异常                           |
-| `KeystoreError`               | Keystore 序列化 / 校验相关的异常                     |
-| `SeleniumBindingError`        | Selenium 绑定相关的异常                           |
-
-## 依赖
-
-| 包                    | 用途                           |
-|----------------------|------------------------------|
-| `cryptography >= 41` | WebAuthn 密钥生成与签名             |
-| `requests >= 2.31`   | HTTP 请求                      |
-| `selenium >= 4.0`    | *(可选)* 浏览器自动化，绑定 Passkey 时需要 |
-
-## 要求
-
-- Python >= 3.9
-- 绑定 Passkey 时需要 Chrome / Edge / Firefox 浏览器
-
+- https://sso.ecnu.edu.cn/js/webauthn/webauthn.js
+- https://sso.ecnu.edu.cn/public/webauthJs/webauthn.js?v=2.0.1

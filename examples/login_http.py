@@ -1,8 +1,8 @@
-"""最小示例：加载 keystore 并执行一次 IDS 登录。"""
+"""最小示例：加载 keystore 并执行一次 ECNU SSO 登录。"""
 
 import argparse
 
-from shanghaitech_ids_passkey import IDSClient, PasskeyKeystore
+from ecnu_sso_passkey import PasskeyKeystore, SSOClient
 
 
 def main() -> None:
@@ -11,10 +11,12 @@ def main() -> None:
     args = parser.parse_args()
 
     keystore = PasskeyKeystore.load(args.keystore)
-    client = IDSClient(keystore)
-    client.login()
-    keystore.dump(args.keystore)
-    print("IDS 登录成功：{0}".format(keystore.username))
+    client = SSOClient(keystore)
+    try:
+        client.login()
+    finally:
+        keystore.dump(args.keystore)
+    print("SSO 登录成功：{0}".format(keystore.username))
 
 
 if __name__ == "__main__":
