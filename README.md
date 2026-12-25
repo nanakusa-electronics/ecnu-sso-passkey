@@ -25,6 +25,34 @@ ecnu-sso-passkey inspect --keystore ecnu.keystore
 python -m ecnu_sso_passkey login --keystore ecnu.keystore
 ~~~
 
+### 交互式账号密码登录
+
+安装 Selenium 依赖后运行 `ecnu-sso-passkey login --mode interactive --browser edge`。在学校官网输入账号、密码并完成二次验证，默认等待 600 秒。登录后可在同一窗口访问校内服务，回到终端按回车关闭。该命令不注册密钥，也不保存密码或导出 Cookie。
+
+### 无头登录和新增密钥
+
+已有可用密钥时，只需安装核心包 `python -m pip install -e .`。`login` 默认直接使用 HTTP，不启动浏览器。为同一账号新增独立密钥时，指定 `--from-keystore`：
+
+~~~sh
+ecnu-sso-passkey bind --from-keystore primary.keystore --keystore eams.keystore --device-name ECNU-EAMS-02
+ecnu-sso-passkey login --keystore eams.keystore
+~~~
+
+命令先用原密钥登录并核对账号，再向学校申请新凭据，不复制原私钥。原密钥必须有效且未在其他设备使用副本。认证失败或学校要求额外验证时停止，不自动重试。首次绑定或没有可用密钥时，仍需安装 Selenium 并使用不带 `--from-keystore` 的 `bind`。
+
+CLI 使用同目录 `.lock` 文件保护签名计数器，进程退出时自动释放系统锁。不要在运行期间删除锁文件。锁不跨设备。SDK 调用方式：
+
+~~~python
+from ecnu_sso_passkey import HttpBinder, SSOClient, locked_keystore
+
+with locked_keystore("primary.keystore") as key:
+    client = SSOClient(key)
+    with client.session:
+        HttpBinder(client).bind("eams.keystore", device_name="ECNU-EAMS-02")
+~~~
+
+### 首次绑定
+
 绑定命令打开独立浏览器，请在该窗口手动完成学校认证及可能的二次验证。
 其他浏览器或 Codex 内置浏览器的登录态不会自动传入此窗口。
 回到密钥管理页后，程序注册一个新软件凭据并保存私钥。

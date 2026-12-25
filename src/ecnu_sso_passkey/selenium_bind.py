@@ -1,4 +1,4 @@
-"""First-time ECNU binding through a user-authenticated browser session."""
+"""ECNU registration with an authenticated browser or an existing passkey."""
 
 import contextlib
 import json
@@ -22,46 +22,14 @@ if TYPE_CHECKING:
     from selenium.webdriver.remote.webdriver import WebDriver
 
 
-class SeleniumBinder:
-    def __init__(self, config=None, browser="chrome", timeout=600, driver_factory=None):
-        self.config = config or SSOConfig()
-        self.browser = browser.lower()
-        self.timeout = timeout
-        self.driver_factory = driver_factory
-
-    def bind(self, keystore_path, device_name=None):
-        target = Path(keystore_path)
-        if target.exists():
-            raise SeleniumBindingError("Keystore already exists; choose a new file")
-        # Verify the destination before creating any remote credential.
-        target.parent.mkdir(parents=True, exist_ok=True)
-        selenium = _load_selenium()
-        driver = (
-            self.driver_factory()
-            if self.driver_factory
-            else _create_driver(
-                selenium,
-                self.browser,
-            )
-        )
-        session = requests.Session()
-        session.headers.update({"User-Agent": self.config.user_agent})
-        stage = "waiting for the ECNU account page"
+class _Registration:
+    def _register(self, session, target, page, username, device_name):
+        account_url = self.config.base_url + "/account"
+        stage = "preparing registration"
         try:
-            account_url = self.config.base_url + "/account"
-            LOGGER.info(
-                "Complete ECNU login in the browser to bind a software passkey."
-            )
-            driver.get(account_url)
-
-            username = _wait_for_account(
-                driver, self.config, selenium["WebDriverWait"](driver, self.timeout)
-            )
-            page = PageMetadata(driver.page_source)
-            _sync_cookies_to_session(driver, session, self.config)
             name = device_name or "ECNU-PASSKEY"
             stage = "requesting registration options"
-            LOGGER.info("ECNU login detected; requesting passkey registration options.")
+            LOGGER.info("Authenticated; requesting passkey registration options.")
             data = _get_json(
                 session,
                 "POST",
@@ -150,12 +118,89 @@ class SeleniumBinder:
             raise SeleniumBindingError(
                 f"ECNU binding failed while {stage} ({type(exc).__name__})"
             ) from exc
+
+
+class SeleniumBinder(_Registration):
+    def __init__(self, config=None, browser="chrome", timeout=600, driver_factory=None):
+        self.config = config or SSOConfig()
+        self.browser = browser.lower()
+        self.timeout = timeout
+        self.driver_factory = driver_factory
+
+    def bind(self, keystore_path, device_name=None):
+        target = Path(keystore_path)
+        if target.exists():
+            raise SeleniumBindingError("Keystore already exists; choose a new file")
+        # Verify the destination before creating any remote credential.
+        target.parent.mkdir(parents=True, exist_ok=True)
+        selenium = _load_selenium()
+        driver = (
+            self.driver_factory()
+            if self.driver_factory
+            else _create_driver(
+                selenium,
+                self.browser,
+            )
+        )
+        session = requests.Session()
+        session.headers.update({"User-Agent": self.config.user_agent})
+        stage = "waiting for the ECNU account page"
+        try:
+            account_url = self.config.base_url + "/account"
+            LOGGER.info(
+                "Complete ECNU login in the browser to bind a software passkey."
+            )
+            driver.get(account_url)
+
+            username = _wait_for_account(
+                driver, self.config, selenium["WebDriverWait"](driver, self.timeout)
+            )
+            page = PageMetadata(driver.page_source)
+            _sync_cookies_to_session(driver, session, self.config)
+            return self._register(session, target, page, username, device_name)
+        except (SSORequestError, SeleniumBindingError):
+            raise
+        except Exception as exc:
+            raise SeleniumBindingError(
+                f"ECNU binding failed while {stage} ({type(exc).__name__})"
+            ) from exc
         finally:
             session.close()
             try:
                 driver.quit()
             except Exception:
                 LOGGER.debug("Could not close the binding browser.")
+
+
+class HttpBinder(_Registration):
+    """Register another passkey after authenticating with the source key."""
+
+    def __init__(self, client):
+        self.client = client
+        self.config = client.config
+
+    def bind(self, keystore_path, device_name=None):
+        target = Path(keystore_path)
+        if target.exists():
+            raise SSORequestError("Keystore already exists; choose a new file")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self.client.login()
+        try:
+            response = self.client.session.get(
+                self.config.base_url + "/account",
+                allow_redirects=False,
+                timeout=self.config.timeout,
+                verify=self.config.verify_tls,
+            )
+        except requests.RequestException as exc:
+            raise SSORequestError("Account verification failed") from exc
+        if response.status_code != 200:
+            raise SSORequestError("Account access requires interactive login")
+        page = PageMetadata(response.text)
+        username = page.text("ps-username")
+        if not username or username != self.client.keystore.username:
+            raise SSORequestError("Authenticated account does not match source key")
+        return self._register(self.client.session, target, page, username, device_name)
 
 
 def _wait_for_account(driver, config, wait):
@@ -189,6 +234,23 @@ def _wait_for_account(driver, config, wait):
         return PageMetadata(browser.page_source).text("ps-username")
 
     return wait.until(authenticated)
+
+
+def open_interactive_browser(browser="chrome", timeout=600):
+    """Return the authenticated browser; its caller owns driver.quit()."""
+    config = SSOConfig()
+    selenium = _load_selenium()
+    driver = _create_driver(selenium, browser.lower())
+    try:
+        driver.get(config.base_url + "/account")
+        _wait_for_account(driver, config, selenium["WebDriverWait"](driver, timeout))
+        return driver
+    except BaseException as exc:
+        with contextlib.suppress(Exception):
+            driver.quit()
+        if not isinstance(exc, Exception):
+            raise
+        raise SeleniumBindingError("网页登录未完成，窗口已关闭或等待超时") from None
 
 
 def open_logged_in_browser(session, config, browser="chrome", timeout=30):

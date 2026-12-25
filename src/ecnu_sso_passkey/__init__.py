@@ -1,5 +1,6 @@
 """Public package interface for ECNU SSO passkey support."""
 
+from ._locked import locked_keystore
 from .client import SSOClient
 from .config import SSOConfig
 from .errors import (
@@ -9,7 +10,7 @@ from .errors import (
     SSORequestError,
 )
 from .keystore import PasskeyKeystore
-from .selenium_bind import SeleniumBinder
+from .selenium_bind import HttpBinder, SeleniumBinder
 
 __all__ = [
     "SSOClient",
@@ -17,6 +18,8 @@ __all__ = [
     "SSORequestError",
     "KeystoreError",
     "PasskeyKeystore",
+    "locked_keystore",
+    "HttpBinder",
     "SeleniumBinder",
     "SeleniumBindingError",
     "ECNUPasskeyError",

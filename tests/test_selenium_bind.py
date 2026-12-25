@@ -96,6 +96,19 @@ class FakeWait:
         return result
 
 
+def test_interactive_login_without_keystore(monkeypatch):
+    from ecnu_sso_passkey._cli import main
+
+    driver = FakeDriver()
+    monkeypatch.setattr(module, "_load_selenium", lambda: {"WebDriverWait": FakeWait})
+    monkeypatch.setattr(module, "_create_driver", lambda selenium, browser: driver)
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    assert main(["login", "--mode", "interactive"]) == 0
+    assert driver.closed
+    assert main(["login", "--mode", "interactive", "--keystore", "key"]) == 1
+    assert main(["login"]) == 1
+
+
 @pytest.mark.parametrize("trusted", [True, False])
 def test_registration_saves_key_before_submission(monkeypatch, tmp_path, trusted):
     target = tmp_path / "test.keystore"
